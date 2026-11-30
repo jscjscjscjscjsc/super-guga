@@ -59,6 +59,8 @@ class SpriteAnimator:
         self._task_motion=TaskAnimationDirector()
         self._being_dragged=False
         self._walking=False
+        # 专注模式：锁住零散的 idle 小动作/散步，只保留基础呼吸与说话
+        self.focus_lock=False
         self.on_walk_requested=None
         self.on_work_started=None
         self.auto_walk=True
@@ -393,7 +395,7 @@ class SpriteAnimator:
         return self._clip==clip
 
     def _idle_motion_blocked(self):
-        return (self._speaking or self._being_dragged or self._walking or
+        return (self.focus_lock or self._speaking or self._being_dragged or self._walking or
             self._music_stage_active or self.dancing or
             self.mouth_open>.05 or self._task_motion.active or self.expression=='sleepy' or
             self._context_expression not in (None,'happy') or self._temporary_expression is not None)

@@ -193,6 +193,18 @@ class PetWindow(QWidget):
         self._status.mood_changed.connect(self._on_mood_changed)
         self._status.start()
 
+        # --- 专注模式（番茄钟）：逻辑在 core/focus_session.py，界面按需加载 ---
+        from core.focus_session import FocusSession
+        self._focus = FocusSession()
+        self._focus_hud = None
+        self._focus_locked = False
+        self._focus_proactive_backup = None
+        self._focus_timer = QTimer(self)
+        self._focus_timer.setInterval(1000)
+        self._focus_timer.timeout.connect(self._focus_tick)
+        self._focus_timer.start()
+        QTimer.singleShot(4000, self._focus_tick)
+
         self._hook = KeyboardHook(self)
         self._hook.key_pressed.connect(self._on_key)
         self._hook.start()
@@ -329,6 +341,170 @@ class PetWindow(QWidget):
         space=left if direction<0 else right
         if space<24:return False
         return self._pet_physics.walk(direction*min(space,random.randint(140,280)))
+
+    # ==================== 专注模式（番茄钟）====================
+
+    def _focus_status(self):
+        try:
+            return self._focus.status()
+        except Exception:
+            return {'active': False}
+
+    def _focus_tick(self):
+        """每秒推进番茄钟；到点播报，并同步"专注锁"（不散步、不主动搭话）。"""
+        try:
+            events = self._focus.tick()
+        except Exception:
+            events = []
+        for ev in events:
+            self._on_focus_event(ev)
+        if not getattr(self, '_focus_restore_noted', False):
+            self._focus_restore_noted = True
+            info = getattr(self._focus, 'restored_expired', None)
+            if info and info.get('phase') == 'focus' and info.get('minutes'):
+                self._announce_focus('上次关着的时候，%d 分钟的专注已经到点啦。' % info['minutes'], 'happy')
+        self._sync_focus_lock()
+
+    def _on_focus_event(self, ev):
+        kind = ev.get('type')
+        today = self._focus.summary(1)
+        if kind == 'focus_done':
+            minutes = ev.get('minutes') or 0
+            tail = ''
+            if today['count'] > 1:
+                tail = '今天第 %d 段，累计 %d 分钟。' % (today['count'], today['minutes'])
+            self._announce_focus('叮，%d 分钟到！起来动一动。%s' % (minutes, tail), 'happy')
+        elif kind == 'break_done':
+            self._announce_focus('休息结束，想接着来一段就右键点「专注模式」。', 'happy')
+
+    def _announce_focus(self, text, expression=None):
+        try:
+            if expression:
+                self._anim2d.set_expression(expression)
+            self._show_agent_bubble(text)
+            self._tts.speak(text)
+        except Exception:
+            pass
+
+    def _sync_focus_lock(self):
+        active = bool(self._focus_status().get('active'))
+        if active and not self._focus_locked:
+            self._enter_focus_lock()
+        elif not active and self._focus_locked:
+            self._exit_focus_lock()
+        elif active and self._focus_proactive_backup is None:
+            # 工作台是懒加载的：专注开始时它可能还没建，建好后补一次静音
+            self._suppress_proactive_for_focus()
+
+    def _suppress_proactive_for_focus(self):
+        panel = getattr(self, '_agent_panel', None)
+        proactive = getattr(panel, 'proactive', None) if panel is not None else None
+        if proactive is None:
+            return
+        self._focus_proactive_backup = (bool(proactive.enabled),
+                                        int(proactive.interval_seconds))
+        try:
+            proactive.configure(False)
+        except Exception:
+            pass
+
+    def _enter_focus_lock(self):
+        self._focus_locked = True
+        anim = self._anim2d
+        anim.focus_lock = True
+        anim.auto_walk = False
+        try:
+            self._pet_physics.stop()
+        except Exception:
+            pass
+        self._suppress_proactive_for_focus()
+        if self._focus_hud is None:
+            from ui.focus_hud import FocusHud
+            self._focus_hud = FocusHud(self, self._focus)
+            self._focus_hud.pause_toggled.connect(self._toggle_focus_pause)
+            self._focus_hud.skip_requested.connect(self._skip_focus_phase)
+            self._focus_hud.stop_requested.connect(self._stop_focus)
+        self._focus_hud.refresh()
+
+    def _exit_focus_lock(self):
+        self._focus_locked = False
+        try:
+            self._anim2d.focus_lock = False
+            self._anim2d.auto_walk = self._config._s.value('animation/auto_walk', True, type=bool)
+        except Exception:
+            pass
+        if self._focus_hud is not None:
+            self._focus_hud.hide()
+        backup = self._focus_proactive_backup
+        self._focus_proactive_backup = None
+        if backup is not None:
+            panel = getattr(self, '_agent_panel', None)
+            proactive = getattr(panel, 'proactive', None) if panel is not None else None
+            if proactive is not None:
+                try:
+                    proactive.configure(backup[0], backup[1])
+                except Exception:
+                    pass
+
+    def _toggle_focus_pause(self):
+        if self._focus.status().get('paused'):
+            self._focus.resume()
+            self._announce_focus('继续。', 'happy')
+        else:
+            self._focus.pause()
+            self._announce_focus('先暂停，随时回来。', 'normal')
+        self._sync_focus_lock()
+
+    def _skip_focus_phase(self):
+        result = self._focus.skip()
+        if result.get('ended'):
+            minutes = result.get('minutes') or 0
+            self._announce_focus(('这段专注了 %d 分钟，记下了。' % minutes) if minutes
+                                 else '这段就先到这儿。', 'happy')
+        elif result.get('phase') == 'break':
+            self._announce_focus('好，休息 %d 分钟。' % (result.get('break_minutes') or 0), 'happy')
+        self._sync_focus_lock()
+
+    def _stop_focus(self):
+        st = self._focus.status()
+        if not st.get('active'):
+            return
+        info = self._focus.stop()
+        minutes = info.get('minutes') or 0
+        self._announce_focus(('专注结束，这次 %d 分钟。' % minutes) if minutes
+                             else '专注结束。', 'happy')
+        self._sync_focus_lock()
+
+    def _start_focus_quick(self, minutes=25):
+        if self._focus.status().get('active'):
+            self._open_focus_dialog()
+            return
+        settings = self._config._s
+        break_minutes = settings.value('focus/break_minutes', 5, type=int)
+        auto_break = settings.value('focus/auto_break', True, type=bool)
+        self._focus.start(int(minutes), '', break_minutes=break_minutes, auto_break=auto_break)
+        self._announce_focus('专注 %d 分钟开始，我安静陪着你。' % int(minutes), 'happy')
+        self._sync_focus_lock()
+
+    def _open_focus_dialog(self):
+        from PyQt5.QtWidgets import QDialog
+        from ui.focus_dialog import FocusDialog
+        dialog = FocusDialog(self, self._focus)
+        dialog.exec_()
+        info = dialog.started
+        if info:
+            phase = info.get('phase')
+            minutes = info.get('minutes') or 0
+            if phase == 'focus':
+                label = info.get('label') or ''
+                self._announce_focus('专注 %d 分钟开始%s，我安静陪着你。' % (
+                    minutes, ('（%s）' % label) if label else ''), 'happy')
+            elif phase == 'break':
+                self._announce_focus('好，休息 %d 分钟。' % minutes, 'happy')
+            elif phase == 'stopped':
+                self._announce_focus(('专注结束，这次 %d 分钟。' % minutes) if minutes
+                                     else '专注结束。', 'happy')
+        self._sync_focus_lock()
 
     def _show_behavior_dialog(self):
         from ui.behavior_dialog import BehaviorDialog
@@ -909,6 +1085,8 @@ class PetWindow(QWidget):
         more.addAction('插件市场', self._open_plugin_market)
         more.addAction('实时语音', self._open_agent_voice)
         more.addAction('每日计划', self._show_daily_plan)
+        more.addAction('🍅 专注模式…', self._open_focus_dialog)
+        more.addAction('专注 25 分钟', lambda: self._start_focus_quick(25))
         look = more.addMenu('桌宠外观')
         self._add_size_actions(look)
         look.addAction('动作与行为…', self._show_behavior_dialog)
@@ -986,6 +1164,7 @@ class PetWindow(QWidget):
         voice.addAction("⚙ 实时语音配置…").triggered.connect(self._configure_realtime_voice)
         menu.addSeparator()
         menu.addAction("📋 每日计划").triggered.connect(self._show_daily_plan)
+        menu.addAction("🍅 专注模式 · 番茄钟").triggered.connect(self._open_focus_dialog)
         team = menu.addMenu("👥 多智能体")
         team.addAction("召唤 002 · 大肥鱼").triggered.connect(lambda:self._multi_agent.summon('002'))
         team.addAction("召唤 003 · Dora").triggered.connect(lambda:self._multi_agent.summon('003'))

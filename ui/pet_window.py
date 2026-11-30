@@ -111,6 +111,7 @@ class PetWindow(QWidget):
         self._pet_physics=DesktopPetPhysics(self,self._anim2d,lambda:self._config.save_pos(self.x(),self.y()))
         self._anim2d.on_walk_requested=self._walk_on_desktop
         self._anim2d.on_work_started=self._pet_physics.stop
+        self._anim2d.set_walk_idle(self._config.idle_walk_seconds)
         for key in ('natural_actions','auto_walk'):
             setattr(self._anim2d,key,self._config._s.value('animation/'+key,True,type=bool))
         self._gaze_timer = QTimer(self)
@@ -310,6 +311,8 @@ class PetWindow(QWidget):
         self._config._s.setValue('animation/'+key,bool(enabled))
         if key in ('natural_actions','auto_walk'):
             setattr(self._anim2d,key,bool(enabled))
+            if key=='auto_walk' and enabled:
+                self._anim2d.set_walk_idle(self._config.idle_walk_seconds)
             if not enabled:self._pet_physics.stop()
         if key=='effects':
             self._anim2d.effects.enabled=bool(enabled)

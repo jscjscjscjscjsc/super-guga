@@ -73,6 +73,16 @@ class ConfigManager:
             "energy": self._s.value("status/energy", 90.0, type=float),
         }
 
+    # ---- 闲置散步 ----
+    @property
+    def idle_walk_seconds(self) -> int:
+        seconds = self._s.value("agent/idle_walk_seconds", 60, type=int)
+        return max(20, min(1800, int(seconds)))
+
+    @idle_walk_seconds.setter
+    def idle_walk_seconds(self, value):
+        self._s.setValue("agent/idle_walk_seconds", max(20, min(1800, int(value))))
+
     # ---- 开机自启注册表 ----
     @property
     def auto_start(self) -> bool:

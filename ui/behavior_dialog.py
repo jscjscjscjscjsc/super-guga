@@ -1,6 +1,6 @@
 """One compact home for animation previews and persistent behavior settings."""
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
-    QCheckBox, QPushButton, QComboBox, QGroupBox, QDialogButtonBox)
+    QCheckBox, QPushButton, QComboBox, QGroupBox, QDialogButtonBox, QSpinBox)
 
 
 class BehaviorDialog(QDialog):
@@ -19,6 +19,16 @@ class BehaviorDialog(QDialog):
             check.setChecked(pet._config._s.value('animation/'+key,True,type=bool))
             check.toggled.connect(lambda value,k=key:pet._set_animation_option(k,value))
             box.addWidget(check)
+        walk_row=QHBoxLayout()
+        walk_row.addWidget(QLabel('闲置多久后自己溜达'))
+        self.walk_seconds=QSpinBox()
+        self.walk_seconds.setRange(20,1800);self.walk_seconds.setSingleStep(10)
+        self.walk_seconds.setSuffix(' 秒')
+        self.walk_seconds.setValue(pet._config.idle_walk_seconds)
+        self.walk_seconds.valueChanged.connect(self.apply_walk_seconds)
+        walk_row.addWidget(self.walk_seconds)
+        walk_row.addStretch(1)
+        box.addLayout(walk_row)
         layout.addWidget(options)
         sound=QPushButton('调整出场音量…');sound.clicked.connect(pet._set_entrance_volume);box.addWidget(sound)
         previews=QGroupBox('动作预览');preview=QVBoxLayout(previews)
@@ -34,6 +44,10 @@ class BehaviorDialog(QDialog):
         self.status=QLabel('散步会移动咕嘎窗口；点击、拖动或开始任务会立即停步。')
         self.status.setWordWrap(True);preview.addWidget(self.status);layout.addWidget(previews)
         close=QDialogButtonBox(QDialogButtonBox.Close);close.rejected.connect(self.close);layout.addWidget(close)
+
+    def apply_walk_seconds(self,value):
+        self.pet._config.idle_walk_seconds=int(value)
+        self.pet._anim2d.set_walk_idle(int(value))
 
     def play(self):
         pet=self.pet;anim=pet._anim2d;name=self.choice.currentData()

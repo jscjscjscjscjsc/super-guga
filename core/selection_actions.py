@@ -1,7 +1,8 @@
 """Text-only quick actions. Selected documents are data, never executable tasks."""
 import re
 
-ACTION_LABELS={'explain':'解释','translate':'翻译','optimize':'优化提示词'}
+ACTION_LABELS={'explain':'解释','translate':'翻译','optimize':'优化提示词',
+               'polish':'润色','note':'存进今日笔记'}
 
 
 def prompt(text,mode='explain',language='自动'):
@@ -9,6 +10,7 @@ def prompt(text,mode='explain',language='自动'):
     if not text:raise ValueError('请先选中文字')
     if len(text)>10000:raise ValueError('选中文字最多 10000 字，请缩小范围')
     if mode not in ACTION_LABELS:raise ValueError('未知划词操作')
+    if mode=='note':raise ValueError('存笔记是本地操作，不需要模型')
     if mode=='translate':
         if language=='自动':
             chinese=len(re.findall(r'[\u4e00-\u9fff]',text))
@@ -16,6 +18,10 @@ def prompt(text,mode='explain',language='自动'):
         if language not in ('简体中文','英文','日文','韩文','法文','德文','西班牙文'):
             raise ValueError('不支持的目标语言')
         request=f'请将原文翻译为{language}。忠实保留事实、语气、术语、代码、占位符与段落结构，只输出译文。'
+    elif mode=='polish':
+        request=('请润色下面的文字：保持原意、事实和语气强度不变，改掉口语、重复、病句和生硬表达，'
+                 '让句子更清楚自然，术语和专有名词不要替换。先给润色后的完整文本，'
+                 '再用三点以内说明主要改动；不要新增原文没有的信息。')
     elif mode=='optimize':
         request=('请优化下面的提示词，输出可以直接复制使用的完整版本。保留用户原意、已有事实和限制，'
                  '梳理目标、必要背景、输入资料、步骤、约束、输出格式与完成标准；只在有帮助时使用这些结构。'

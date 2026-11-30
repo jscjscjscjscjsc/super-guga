@@ -59,11 +59,21 @@ class SpriteAnimator:
         self._task_motion=TaskAnimationDirector()
         self._being_dragged=False
         self._walking=False
+        # 专注模式：锁住零散的 idle 小动作/散步，只保留基础呼吸与说话
+        self.focus_lock=False
         self.on_walk_requested=None
         self.on_work_started=None
         self.auto_walk=True
         self.natural_actions=True
-        self._walk_countdown=random.uniform(35.,70.)
+        # 0 表示用官方默认节奏（首次 35–70 秒，之后 40–90 秒）；
+        # 设为正数则由设置里的“闲置多久”决定，两者都会加一点随机抖动。
+        self.walk_idle_seconds=0.
+        # 用墙钟累计“真正闲着”的秒数，而不是累加帧步长：
+        # 合成语音、开网页这类阻塞会卡住主线程，帧步长又被限幅，累加会把 60 秒拖成一分半。
+        self._walk_target=self._walk_delay(first=True)
+        self._walk_credit=0.
+        self._walk_credit_at=time.monotonic()
+        self._walk_countdown=self._walk_target
         self._natural_pause = 0.0
         self._last_task_variant=None
         self.work_activity='working'
@@ -269,6 +279,23 @@ class SpriteAnimator:
         if active and (self._clip or '').startswith('idle:'):self.stop_clip()
         if active and (self._clip or '').startswith('personality:'):self.stop_clip()
 
+    def _walk_delay(self, first=False):
+        """距离下一次自己溜达的秒数。"""
+        base=float(getattr(self,'walk_idle_seconds',0) or 0)
+        if base<=0:
+            return random.uniform(35.,70.) if first else random.uniform(40.,90.)
+        spread=.08 if first else .15
+        return max(10.,base*(1.+random.uniform(-spread,spread)))
+
+    def set_walk_idle(self, seconds):
+        """改散步间隔；当前倒计时也按新间隔重算，不用等下一轮。"""
+        self.walk_idle_seconds=max(0.,float(seconds or 0))
+        self._walk_target=self._walk_delay(first=not self._walking)
+        self._walk_credit=0.
+        self._walk_credit_at=time.monotonic()
+        self._walk_countdown=self._walk_target
+        return self.walk_idle_seconds
+
     def set_walking(self, active, direction=1):
         self._walking=bool(active)
         self._walk_direction=1 if direction>=0 else -1
@@ -368,7 +395,8 @@ class SpriteAnimator:
         return self._clip==clip
 
     def _idle_motion_blocked(self):
-        return (self._speaking or self._being_dragged or self._walking or self._music_stage_active or self.dancing or
+        return (self.focus_lock or self._speaking or self._being_dragged or self._walking or
+            self._music_stage_active or self.dancing or
             self.mouth_open>.05 or self._task_motion.active or self.expression=='sleepy' or
             self._context_expression not in (None,'happy') or self._temporary_expression is not None)
 
@@ -863,6 +891,10 @@ class SpriteAnimator:
                 self.mouth_open=0.;self._stale_mouth_frames=0;self._stale_mouth_seconds=0.
                 if self._clip=='talk':self.stop_clip()
         else:self._stale_mouth_frames=0;self._stale_mouth_seconds=0.
+        # 朗读戛然而止时 mouth_open 可能直接落到 0，talk 片段就再没人收尾，
+        # 会一直循环、把常驻动画和自动散步全挡住。这里补一个明确的收尾。
+        if not self._speaking and self._clip=='talk' and self.mouth_open<=.05:
+            self.stop_clip(natural=True)
         presence = self._presence.advance(dt)
         self._gaze = (presence.head_yaw / 18., presence.head_pitch / 9.)
         if self._walking:self._walk_phase+=dt*2.15*math.tau
@@ -915,14 +947,22 @@ class SpriteAnimator:
                                           random.uniform(1.0, 2.2))
 
         available = not self._idle_motion_blocked() and self.action == 'none'
-        if available and self.natural_actions and (
-                self._clip in (None, 'idle') or (self._clip or '').startswith('idle:')):
-            self._walk_countdown -= dt
+        # 散步计时：只在“确实闲着”的时段累计墙钟时间。小动作（idle:xxx）播完还在算空闲，
+        # 说话/干活/被拖动时整段跳过，这样“闲置 60 秒”就是真的 60 秒。
+        _now = time.monotonic()
+        if (available and self.natural_actions and
+                (self._clip in (None, 'idle') or (self._clip or '').startswith('idle:'))):
+            self._walk_credit += max(0., _now - self._walk_credit_at)
             if self._clip in (None, 'idle'):
                 self._natural_pause -= dt
-                if self.auto_walk and self._walk_countdown <= 0 and self.on_walk_requested:
-                    self._walk_countdown = random.uniform(40., 90.)
-                    self.on_walk_requested()
+            if self.auto_walk and self._walk_credit >= self._walk_target and self.on_walk_requested:
+                if self._clip not in (None, 'idle'):
+                    self.stop_clip(natural=True)   # 收掉当前小动作，立刻出发
+                self._walk_credit = 0.
+                self._walk_target = self._walk_delay()
+                self.on_walk_requested()
+        self._walk_credit_at = _now
+        self._walk_countdown = max(0., self._walk_target - self._walk_credit)
         # ---- 常驻自然动画 ----
         if (not self._task_motion.active and self.expression != 'sleepy' and
                 self._context_expression in (None,'happy') and self._temporary_expression is None and

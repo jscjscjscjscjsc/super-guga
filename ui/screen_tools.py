@@ -78,7 +78,7 @@ class ExplainDialog(QDialog):
         self.setWindowIcon(member_icon('001'));self.setStyleSheet(SETTINGS_STYLE+'QTextEdit,QTextBrowser{background:white;border:1px solid #e0e6f0;border-radius:9px;padding:10px;font:13px "Microsoft YaHei UI";}')
         box=QVBoxLayout(self);box.addWidget(QLabel('临时会话 · 不加入聊天历史 · 关闭后清空'))
         actions=QHBoxLayout();self.action_combo=QComboBox()
-        for text,value in (('解释','explain'),('翻译','translate'),('优化提示词','optimize')):self.action_combo.addItem(text,value)
+        for text,value in (('解释','explain'),('翻译','translate'),('润色','polish'),('优化提示词','optimize')):self.action_combo.addItem(text,value)
         self.action_combo.currentIndexChanged.connect(self._change_action);actions.addWidget(self.action_combo)
         self.language=QComboBox();self.language.addItems(['自动','简体中文','英文','日文','韩文','法文','德文','西班牙文'])
         self.language.setToolTip('自动：中文译为英文，其他语言译为中文');self.language.currentIndexChanged.connect(self._translate_again);actions.addWidget(self.language);self.language.hide()
@@ -116,8 +116,8 @@ class ExplainDialog(QDialog):
         images=getattr(self,'_selection_images',None)
         if images:
             mode=self.action_combo.currentData()
-            if mode=='optimize':
-                self.status.setText('优化提示词需要可读取的原文，请重新选择文字。');return
+            if mode in ('optimize','polish'):
+                self.status.setText('润色/优化提示词需要可读取的原文，请重新选择文字。');return
             self.load_selection_image(images[0],mode,images[1]);return
         text=self.source.toPlainText()
         if text.strip():self.load(text,self.context,True,self.action_combo.currentData())
@@ -202,7 +202,7 @@ class SelectionBar(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating);self.payload={};self.presentation=0
         self.setStyleSheet('QWidget{background:#fff;border:1px solid #e1e5ed;border-radius:8px;} QPushButton{border:0;background:transparent;padding:6px 10px;font:12px "Microsoft YaHei UI";} QPushButton:hover{background:#edf2ff;border-radius:6px;}')
         row=QHBoxLayout(self);row.setContentsMargins(3,2,3,2);row.setSpacing(1)
-        for label,mode in (('截图提问','analyze'),('解释','explain'),('翻译','translate'),('优化提示词','optimize')):
+        for label,mode in (('截图提问','analyze'),('解释','explain'),('翻译','translate'),('润色','polish'),('优化提示词','optimize'),('存笔记','note')):
             b=QPushButton(label);b.setFocusPolicy(Qt.NoFocus);b.clicked.connect(lambda checked=False,m=mode:self.pick(m));row.addWidget(b)
         close=QPushButton('×');close.setFocusPolicy(Qt.NoFocus);close.clicked.connect(self.dismiss);row.addWidget(close)
         self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.timeout.connect(self.dismiss)
@@ -509,9 +509,31 @@ class ScreenTools(QObject,QAbstractNativeEventFilter):
         if result['auto']:self._selected_action('explain',result['payload'])
         else:self.selection_bar.present(result['payload'],result['point'])
 
+    def _save_selection_note(self,text):
+        """存进今天的划词笔记（本地 Markdown，不经过模型、不消耗额度）。"""
+        text=str(text or '').strip()
+        if not text:
+            self.pet._show_agent_bubble('没有读到选中文字，请重新左键选择；也可以先用截图提问。');return
+        from datetime import datetime
+        from core import guga_paths
+        now=datetime.now();folder=guga_paths.RUNTIME/'notes'
+        path=folder/(now.strftime('%Y-%m-%d')+'.md')
+        try:
+            folder.mkdir(parents=True,exist_ok=True)
+            fresh=not path.exists() or path.stat().st_size==0
+            with open(path,'a',encoding='utf-8') as f:
+                if fresh:f.write('# %s 划词笔记\n'%now.strftime('%Y-%m-%d'))
+                f.write('\n## %s\n\n%s\n'%(now.strftime('%H:%M'),text))
+        except OSError as exc:
+            self.pet._show_agent_bubble('存笔记失败：%s'%str(exc)[:80]);return
+        self.last_selection_status='note_saved'
+        self.pet._show_agent_bubble('存进今天的笔记了（%d 字）：%s'%(len(text),path.name))
+
     def _selected_action(self,mode,value):
         # Everything needed was cached while the user was selecting text.
         self._generation+=1;self.active=False
+        if mode=='note':
+            self._save_selection_note(value.get('text',''));return
         if mode=='optimize' and not value.get('text'):
             self.pet._show_agent_bubble('没有读到选中文字，请重新左键选择；也可以用截图提问。');return
         if mode=='analyze' and not value.get('image_url'):
